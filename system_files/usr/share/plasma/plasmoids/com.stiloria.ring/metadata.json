@@ -1,0 +1,19 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Stiloria"
+            }
+        ],
+        "Category": "Date and Time",
+        "Description": "A thin ring that wakes while Achilles listens, with the date beside it",
+        "Icon": "stiloria-ring",
+        "Id": "com.stiloria.ring",
+        "License": "Apache-2.0",
+        "Name": "Stiloria Ring",
+        "Version": "1.0",
+        "Website": "https://github.com/mslanden/stiloria"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

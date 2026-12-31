@@ -1,0 +1,228 @@
+#!/usr/bin/bash
+# Switch between Stiloria's two looks. Porcelain is the default; Ring is
+# near-black, with one thin ring.
+#
+#   stiloria-look ring | porcelain          this account's desktop and lock screen
+#   sudo stiloria-look system ring | porcelain
+#                                           the login and boot screens, which
+#                                           belong to the whole computer
+#   stiloria-look status
+#
+# System Settings → Global Theme can pick Stiloria Ring too, but a global theme
+# only brings colors, window style, icons and the loading screen. This also
+# changes what a global theme leaves alone: the wallpaper, the widget on the
+# desktop, the start button, the lock screen and Konsole's colors. What was
+# there before is kept, and going back to Porcelain puts it back.
+set -euo pipefail
+
+wallpapers=/usr/share/wallpapers
+state=stiloria-lookrc # in ~/.config: the look, and what Ring replaced
+login_conf=/etc/plasmalogin.conf
+login_image=file://$wallpapers/Stiloria-Ring/contents/images/3840x2160.png
+splash=plymouth.splash=stiloria-ring
+
+die() {
+    echo "stiloria-look: $*" >&2
+    exit 1
+}
+usage() {
+    sed -n '2,/^set /{/^#/s/^# \{0,1\}//p}' "$0"
+}
+recall() { kreadconfig6 --file "$state" --group "$1" --key "$2"; }
+remember() { kwriteconfig6 --file "$state" --group "$1" --key "$2" -- "$3"; }
+lock_screen() { # lock_screen read KEY | write KEY VALUE
+    local group=(--file kscreenlockerrc --group Greeter --group Wallpaper --group org.kde.image --group General --key "$2")
+    case $1 in
+        read) kreadconfig6 "${group[@]}" ;;
+        write) kwriteconfig6 "${group[@]}" -- "$3" ;;
+    esac
+}
+# Drop a key from one of the account's files, so the system's default counts
+# again. (kwriteconfig6 --delete leaves a marker that hides the default too.)
+drop_key() { # drop_key FILE GROUP KEY
+    local file=${XDG_CONFIG_HOME:-$HOME/.config}/$1
+    [[ ! -f $file ]] || sed -i "/^\[$2\]\$/,/^\[/{/^$3=/d}" "$file"
+}
+plasma_script() {
+    qdbus-qt6 org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "$1" > /dev/null
+}
+
+# Each desktop keeps what Ring replaced in its own settings, under
+# [StiloriaLook]: its wallpaper, and the greeting's settings and place.
+to_ring='
+    desktops().forEach(function (desktop) {
+        desktop.currentConfigGroup = ["Wallpaper", "org.kde.image", "General"];
+        var image = String(desktop.readConfig("Image", ""));
+        var plugin = desktop.wallpaperPlugin;
+        desktop.currentConfigGroup = ["StiloriaLook"];
+        if (String(desktop.readConfig("Plugin", "")) === "") {
+            desktop.writeConfig("Plugin", plugin);
+            desktop.writeConfig("Image", image);
+        }
+        desktop.wallpaperPlugin = "org.kde.image";
+        desktop.currentConfigGroup = ["Wallpaper", "org.kde.image", "General"];
+        desktop.writeConfig("Image", "/usr/share/wallpapers/Stiloria-Void/");
+        desktop.reloadConfig();
+        desktop.widgets("com.stiloria.greeting").forEach(function (greeting) {
+            greeting.currentConfigGroup = ["General"];
+            var kept = ["textColor", "showHint", "nameOverride"].map(function (key) {
+                return [key, String(greeting.readConfig(key, ""))];
+            });
+            desktop.currentConfigGroup = ["StiloriaLook"];
+            desktop.writeConfig("Greeting", JSON.stringify({ settings: kept, place: greeting.geometry }));
+            greeting.remove();
+        });
+    });
+    var first = desktopForScreen(0);
+    if (first && first.widgets("com.stiloria.ring").length === 0) {
+        // As in the look'"'"'s own desktop layout.
+        var screen = screenGeometry(0);
+        var scale = Math.min(screen.width / 1920, screen.height / 1080);
+        var grid = function (length) { return 16 * Math.round(length / 16); };
+        first.addWidget("com.stiloria.ring", grid((screen.width - 1280 * scale) / 2), grid(screen.height * 0.18),
+            grid(1280 * scale), grid(576 * scale));
+    }'
+to_porcelain='
+    desktops().forEach(function (desktop) {
+        desktop.widgets("com.stiloria.ring").forEach(function (ring) { ring.remove(); });
+        desktop.currentConfigGroup = ["StiloriaLook"];
+        var plugin = String(desktop.readConfig("Plugin", ""));
+        var image = String(desktop.readConfig("Image", ""));
+        var kept = String(desktop.readConfig("Greeting", ""));
+        ["Plugin", "Image", "Greeting"].forEach(function (key) { desktop.writeConfig(key, ""); });
+        desktop.currentConfigGroup = ["Wallpaper", "org.kde.image", "General"];
+        // A wallpaper picked while Ring was on stays.
+        if (/Stiloria-Void/.test(String(desktop.readConfig("Image", "")))) {
+            desktop.writeConfig("Image", image || "/usr/share/wallpapers/Stiloria-Helmet/");
+            desktop.wallpaperPlugin = plugin || "org.kde.image";
+            desktop.reloadConfig();
+        }
+        if (kept !== "" && desktop.widgets("com.stiloria.greeting").length === 0) {
+            kept = JSON.parse(kept);
+            var greeting = desktop.addWidget("com.stiloria.greeting", kept.place.x, kept.place.y, kept.place.width, kept.place.height);
+            greeting.currentConfigGroup = ["General"];
+            kept.settings.forEach(function (entry) {
+                if (entry[1] !== "") greeting.writeConfig(entry[0], entry[1]);
+            });
+            greeting.reloadConfig();
+        }
+    });'
+start_button() { # start_button FROM TO: only where the button still has Stiloria's icon
+    plasma_script "
+        panels().forEach(function (panel) {
+            panel.widgets('org.kde.plasma.kickoff').forEach(function (launcher) {
+                launcher.currentConfigGroup = ['General'];
+                if (String(launcher.readConfig('icon', '')) !== '$1') return;
+                launcher.writeConfig('icon', '$2');
+                launcher.reloadConfig();
+            });
+        });"
+}
+
+account() {
+    ((EUID != 0)) || die "run this as yourself, not with sudo: it changes your own desktop"
+    qdbus-qt6 org.kde.plasmashell > /dev/null 2>&1 || die "Plasma isn't running; log in to the desktop first"
+    local current look hour key
+    current=$(recall General Look)
+    case $1 in
+        ring)
+            if [[ $current != ring ]]; then
+                remember Before Automatic "$(kreadconfig6 --file kdeglobals --group KDE --key AutomaticLookAndFeel)"
+                remember Before Theme "$(kreadconfig6 --file kdeglobals --group KDE --key LookAndFeelPackage)"
+                remember Before Konsole "$(kreadconfig6 --file konsolerc --group 'Desktop Entry' --key DefaultProfile)"
+                remember Before LockPlugin "$(kreadconfig6 --file kscreenlockerrc --group Greeter --key WallpaperPlugin)"
+                remember Before LockImage "$(lock_screen read Image)"
+                remember Before LockPreview "$(lock_screen read PreviewImage)"
+            fi
+            # Also turns off the switch between day and night: Ring is dark at all hours.
+            plasma-apply-lookandfeel -a com.stiloria.ring.desktop > /dev/null
+            plasma_script "$to_ring"
+            start_button stiloria-start stiloria-ring
+            kwriteconfig6 --file kscreenlockerrc --group Greeter --key WallpaperPlugin org.kde.image
+            for key in Image PreviewImage; do lock_screen write "$key" "$wallpapers/Stiloria-Eclipse/"; done
+            case $(kreadconfig6 --file konsolerc --group 'Desktop Entry' --key DefaultProfile) in
+                "" | Stiloria.profile) kwriteconfig6 --file konsolerc --group 'Desktop Entry' --key DefaultProfile StiloriaRing.profile ;;
+            esac
+            remember General Look ring
+            ;;
+        porcelain)
+            look=$(recall Before Theme)
+            if [[ $(recall Before Automatic) != false || -z $look || $look == com.stiloria.ring.desktop ]]; then
+                # Day or night by the clock, then Plasma's own switching, which
+                # is Stiloria's default (/etc/xdg/kdeglobals).
+                look=com.stiloria.night.desktop
+                hour=$(date +%-H)
+                if ((hour >= 7 && hour < 19)); then look=com.stiloria.day.desktop; fi
+                plasma-apply-lookandfeel -k -a "$look" > /dev/null
+                kwriteconfig6 --file kdeglobals --group KDE --key AutomaticLookAndFeel --notify true
+                drop_key kdeglobals KDE AutomaticLookAndFeel
+            else
+                plasma-apply-lookandfeel -a "$look" > /dev/null
+            fi
+            plasma_script "$to_porcelain"
+            start_button stiloria-ring stiloria-start
+            if [[ $(lock_screen read Image) == *Stiloria-Eclipse* ]]; then
+                look=$(recall Before LockPlugin)
+                kwriteconfig6 --file kscreenlockerrc --group Greeter --key WallpaperPlugin "${look:-org.kde.image}"
+                look=$(recall Before LockImage)
+                lock_screen write Image "${look:-$wallpapers/Stiloria-Helmet/}"
+                look=$(recall Before LockPreview)
+                lock_screen write PreviewImage "${look:-$wallpapers/Stiloria-Helmet/}"
+            fi
+            if [[ $(kreadconfig6 --file konsolerc --group 'Desktop Entry' --key DefaultProfile) == StiloriaRing.profile ]]; then
+                look=$(recall Before Konsole)
+                if [[ -n $look ]]; then
+                    kwriteconfig6 --file konsolerc --group 'Desktop Entry' --key DefaultProfile -- "$look"
+                else
+                    drop_key konsolerc 'Desktop Entry' DefaultProfile
+                fi
+            fi
+            remember General Look porcelain
+            ;;
+    esac
+    echo "Your desktop and lock screen are now $1. Open Konsole windows change when you open new ones."
+    echo "The login and boot screens are separate: sudo stiloria-look system $1"
+}
+
+system() {
+    ((EUID == 0)) || die "the login and boot screens belong to the whole computer: sudo stiloria-look system $1"
+    # The login screen's own settings page writes this file too.
+    touch "$login_conf"
+    sed -i '/^# stiloria-look: begin$/,/^# stiloria-look: end$/d' "$login_conf"
+    if [[ $1 == ring ]]; then
+        cat >> "$login_conf" << EOF
+# stiloria-look: begin
+[Greeter][Wallpaper][org.kde.image][General]
+Image=$login_image
+PreviewImage=$login_image
+# stiloria-look: end
+EOF
+        rpm-ostree kargs --append-if-missing="$splash"
+    else
+        # The settings page drops comments when it saves, and with them the marks.
+        sed -i "\\|^\\(Preview\\)\\?Image=$login_image\$|d" "$login_conf"
+        rpm-ostree kargs --delete-if-present="$splash"
+    fi
+    echo "The login screen is now $1. The boot screen follows at the next restart."
+}
+
+status() {
+    local look
+    look=$(recall General Look)
+    echo "Desktop and lock screen: ${look:-porcelain}"
+    if grep -qsF "Image=$login_image" "$login_conf"; then look=ring; else look=porcelain; fi
+    echo "Login screen: $look"
+    if grep -qwF "$splash" /proc/cmdline; then look=ring; else look=porcelain; fi
+    echo "Boot screen, this boot: $look"
+}
+
+case ${1:-}:${2:-} in
+    ring: | porcelain:) account "$1" ;;
+    system:ring | system:porcelain) system "$2" ;;
+    status:) status ;;
+    -h: | --help: | help:) usage ;;
+    *)
+        usage >&2
+        exit 2
+        ;;
+esac

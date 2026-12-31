@@ -237,6 +237,13 @@ grep -qx gtk-theme-name=Breeze /etc/xdg/gtk-3.0/settings.ini
 # generic, reproducible, zstd) and fail the build unless it still carries
 # exactly the same dracut modules, ostree among them.
 install -m644 /usr/share/stiloria/plymouth-watermark.png /usr/share/plymouth/themes/spinner/watermark.png
+# Stiloria Ring's boot screen goes in beside it (dracut.conf.d/60-stiloria-ring.conf)
+# and shows only with plymouth.splash=stiloria-ring on the kernel command line.
+# Its keyboard pictures are Plymouth's own, copied from this version of it
+# since Plymouth expects their exact layout.
+ring_boot=/usr/share/plymouth/themes/stiloria-ring
+install -m644 /usr/share/plymouth/themes/spinner/{capslock,keyboard,keymap-render}.png "$ring_boot/"
+test "$(plymouth-set-default-theme)" = bgrt
 kernel=$(find /usr/lib/modules -mindepth 1 -maxdepth 1 -type d -printf '%f\n')
 test "$(wc -l <<< "$kernel")" = 1
 initramfs=/usr/lib/modules/$kernel/initramfs.img
@@ -254,6 +261,8 @@ lsinitrd -f usr/share/plymouth/themes/spinner/watermark.png "$initramfs" | cmp -
 # fc-match names, Instrument Sans since the fonts above, and the monospace in
 # Fira Code: make sure both made it in.
 lsinitrd "$initramfs" > /tmp/initramfs-files
+# Every file of Ring's boot screen made it in too.
+test "$(grep -c " ${ring_boot#/}/." /tmp/initramfs-files)" = "$(find "$ring_boot" -type f | wc -l)"
 grep -qF 'usr/share/fonts/Plymouth.ttf -> /usr/share/fonts/instrument-sans/InstrumentSans[wdth,wght].ttf' /tmp/initramfs-files
 grep -qE ' usr/share/fonts/instrument-sans/InstrumentSans\[wdth,wght\]\.ttf$' /tmp/initramfs-files
 grep -qF 'usr/share/fonts/Plymouth-monospace.ttf -> /usr/share/fonts/fira-code/FiraCode-Regular.ttf' /tmp/initramfs-files
@@ -436,18 +445,51 @@ grep -q "Path *: $applet/" <<< "$out"
 # And Plasma must load it. plasmawindowed runs it off screen, as nobody, for 10
 # seconds: any message about its files (an import Plasma dropped, a property
 # it renamed) fails the build, as does plasmawindowed quitting early.
-home=$(mktemp -d)
-chown nobody: "$home"
-status=0
-as_user env HOME="$home" XDG_RUNTIME_DIR="$home" LANG=C.UTF-8 QT_QPA_PLATFORM=offscreen QT_FORCE_STDERR_LOGGING=1 \
-    dbus-run-session -- timeout 10 plasmawindowed com.stiloria.greeting > /tmp/greeting.log 2>&1 || status=$?
-# Services D-Bus started for it outlive the session.
-pkill -u nobody || true
-if [[ $status != 124 ]] || grep -E "plasmoids/com.stiloria.greeting|error when loading applet" /tmp/greeting.log; then
-    cat /tmp/greeting.log
-    echo "Stiloria Greeting didn't load (plasmawindowed: $status, 124 means it ran)" >&2
-    exit 1
-fi
+check_widget() {
+    local id=$1 log=/tmp/$1.log home status=0
+    home=$(mktemp -d)
+    chown nobody: "$home"
+    as_user env HOME="$home" XDG_RUNTIME_DIR="$home" LANG=C.UTF-8 QT_QPA_PLATFORM=offscreen QT_FORCE_STDERR_LOGGING=1 \
+        dbus-run-session -- timeout 10 plasmawindowed "$id" > "$log" 2>&1 || status=$?
+    # Services D-Bus started for it outlive the session.
+    pkill -u nobody || true
+    if [[ $status != 124 ]] || grep -E "plasmoids/$id|error when loading applet" "$log"; then
+        cat "$log"
+        echo "$id didn't load (plasmawindowed: $status, 124 means it ran)" >&2
+        exit 1
+    fi
+}
+check_widget com.stiloria.greeting
+
+### Stiloria Ring: a second look beside Porcelain
+# Near-black, cool gray text, no accent, and one thin ring. Nothing uses it
+# until someone picks it: `stiloria-look ring` for an account's desktop and
+# lock screen, `sudo stiloria-look system ring` for the login and boot screens
+# (added above). It is the global theme com.stiloria.ring.desktop, with the
+# color scheme StiloriaRing (tools/make_colors.py), Porcelain's Plasma style,
+# which draws from the scheme, and its icons for now, plus three wallpapers
+# (tools/make_ring_art.py), the ring on the desktop (the widget
+# com.stiloria.ring) and Konsole colors.
+ring=/usr/share/plasma/look-and-feel/com.stiloria.ring.desktop
+jq -e '.KPlugin.Id == "com.stiloria.ring.desktop"' "$ring/metadata.json" > /dev/null
+for file in "$ring"/contents/{defaults,splash/Splash.qml,layouts/org.kde.plasma.desktop-layout.js,previews/preview.png} \
+    /usr/share/color-schemes/StiloriaRing.colors /usr/share/konsole/StiloriaRing.{profile,colorscheme} \
+    /usr/share/icons/hicolor/scalable/apps/stiloria-ring.svg \
+    /usr/share/wallpapers/Stiloria-{Void,Ring}/contents/images/3840x2160.png \
+    /usr/share/wallpapers/Stiloria-Eclipse/contents/images/3840x2160.jpg; do
+    test -f "$file"
+done
+for line in ColorScheme=StiloriaRing name=stiloria Theme=Stiloria-Dark Theme=com.stiloria.ring.desktop; do
+    grep -qx "$line" "$ring/contents/defaults"
+done
+jq -e '.KPlugin.Id == "com.stiloria.ring"' /usr/share/plasma/plasmoids/com.stiloria.ring/metadata.json > /dev/null
+check_widget com.stiloria.ring
+# What the switch calls; the login screen it changes is plasmalogin's.
+for command in stiloria-look plasma-apply-lookandfeel kreadconfig6 kwriteconfig6 rpm-ostree; do
+    command -v "$command" > /dev/null
+done
+bash -n /usr/bin/stiloria-look
+test -f /usr/lib/plasmalogin/defaults.conf
 
 ### Existing accounts: stiloria-user-setup
 # It talks to Plasma with Qt 6's qdbus-qt6. Plain qdbus is Qt 4's (Fedora's
