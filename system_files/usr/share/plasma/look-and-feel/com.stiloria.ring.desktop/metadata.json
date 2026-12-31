@@ -1,0 +1,17 @@
+{
+    "KPackageStructure": "Plasma/LookAndFeel",
+    "X-Plasma-APIVersion": "2",
+    "KPlugin": {
+        "Id": "com.stiloria.ring.desktop",
+        "Name": "Stiloria Ring",
+        "Description": "Near-black and quiet: cool gray text, no accent, and one thin ring",
+        "Category": "",
+        "License": "GPL-2.0-or-later",
+        "Authors": [
+            {
+                "Name": "Stiloria"
+            }
+        ],
+        "Website": "https://github.com/mslanden/stiloria"
+    }
+}
